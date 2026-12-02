@@ -424,11 +424,19 @@ template <Integer DIM, WalkMode MODE> struct AnchorWalkFunctor {
 template <class Policy, template <class...> class DevVec>
 Long scanCounts(const Policy& pol, const DeviceScratch<Long, DevVec>& counts, DeviceScratch<Long, DevVec>& offsets, Long n) {
   if (n <= 0) return 0;  // the reads below are of the last entry, which an empty range does not have
-  thrust::exclusive_scan(pol, counts.begin(), counts.begin() + n, offsets.begin(), Long(0));
-  Long tail[2] = {0, 0};
-  thrust::copy(offsets.begin() + (n - 1), offsets.begin() + n, &tail[0]);
-  thrust::copy(counts.begin() + (n - 1), counts.begin() + n, &tail[1]);
-  return tail[0] + tail[1];
+  if constexpr (is_device_vector_v<DevVec<Long>>) {
+    thrust::exclusive_scan(pol, counts.begin(), counts.begin() + n, offsets.begin(), Long(0));
+    Long tail[2] = {0, 0};
+    thrust::copy(offsets.begin() + (n - 1), offsets.begin() + n, &tail[0]);
+    thrust::copy(counts.begin() + (n - 1), counts.begin() + n, &tail[1]);
+    return tail[0] + tail[1];
+  } else {  // thrust's OMP scan splits the work over the threads it asks for; a smaller team leaves the rest unscanned
+    const Long* const cnt = thrust::raw_pointer_cast(counts.data());
+    Long* const off = thrust::raw_pointer_cast(offsets.data());
+    off[0] = 0;  // omp_par::scan is exclusive and takes off[0] as the (unwritten) seed
+    sctl::omp_par::scan(cnt, off, n);
+    return off[n - 1] + cnt[n - 1];
+  }
 }
 
 // Turn a runtime periodicity mask into a template parameter: `f` is called with the matching mask as
@@ -456,16 +464,12 @@ Long anchorWalkCount(DeviceScratch<Long, DevVec>& offsets, const Morton<DIM>* an
   const AnchorWalkFunctor<DIM, WalkMode::Count> fc{anchors_ptr, n, start_node, end_target, nullptr, nullptr};
   if constexpr (is_device_vector_v<DevVec<Morton<DIM>>>) {
     thrust::transform(pol, thrust::counting_iterator<Long>(0), thrust::counting_iterator<Long>(n_pairs), counts.begin(), fc);
-    return scanCounts(pol, counts, offsets, n_pairs);
   } else {  // thrust's host backend is serial, so drive the walk with OpenMP instead
     Long* const cnt = thrust::raw_pointer_cast(counts.data());
-    Long* const off = thrust::raw_pointer_cast(offsets.data());
     #pragma omp parallel for schedule(static)
     for (Long i = 0; i < n_pairs; i++) cnt[i] = fc(i);
-    off[0] = 0;  // omp_par::scan is exclusive and takes off[0] as the (unwritten) seed
-    sctl::omp_par::scan(cnt, off, n_pairs);
-    return off[n_pairs - 1] + cnt[n_pairs - 1];
   }
+  return scanCounts(pol, counts, offsets, n_pairs);
 }
 
 // Write pass: emit the walk into `out`, which must hold the count from anchorWalkCount.
@@ -1062,17 +1066,9 @@ template <Integer DIM> struct InvalidDepthPred {
 };
 
 
-// First child of a non-leaf node (same mid, one level deeper), or INVALID outside [lo,hi).
-template <Integer DIM> struct FirstChildInSlice {
-  Morton<DIM> lo, hi;
-  SCTL_GPU_HD Morton<DIM> operator()(const Morton<DIM>& s) const {
-    Morton<DIM> inv;
-    inv.depth = Morton<DIM>::INVALID_DEPTH;
-    if (s.Depth() >= MAX_DEPTH) return inv;
-    const Morton<DIM> c(s.mid, (uint8_t)(s.Depth() + 1));
-    if (c < lo || !(c < hi)) return inv;
-    return c;
-  }
+// First child of a non-leaf node: same mid, one level deeper.
+template <Integer DIM> struct FirstChild {
+  SCTL_GPU_HD Morton<DIM> operator()(const Morton<DIM>& s) const { return Morton<DIM>(s.mid, (uint8_t)(s.Depth() + 1)); }
 };
 
 /** `tree`, this rank's slice, completed to the whole domain by the ancestors of its two boundaries,
@@ -1093,14 +1089,20 @@ Long completeSlice(const Policy& pol, const DevVec<Morton<DIM>>& tree, const sct
 }
 
 /** Leaves of the balanced non-leaf set `S[0,n)`: the walk between the first children of consecutive
- *  non-leaf nodes, within [lo, hi). */
+ *  non-leaf nodes, within [lo, hi). `S` is sorted, so the first children are too, and those within
+ *  [lo, hi) are one run. */
 template <Integer DIM, template <class...> class DevVec, class Policy>
 void leavesFromNonLeaf(const Policy& pol, DevVec<Morton<DIM>>& tree, const Morton<DIM>* S, Long n, Morton<DIM> lo, Morton<DIM> hi) {
   using It = detail::ScratchIterator<Morton<DIM>, DevVec>;
-  DeviceScratch<Morton<DIM>, DevVec> anch(n);
-  thrust::transform(pol, It(const_cast<Morton<DIM>*>(S)), It(const_cast<Morton<DIM>*>(S)) + n, anch.begin(), FirstChildInSlice<DIM>{lo, hi});
-  const Long na = thrust::remove_if(pol, anch.begin(), anch.begin() + n, InvalidDepthPred<DIM>{}) - anch.begin();
-  detail::treeFromAnchors<DIM>(tree, thrust::raw_pointer_cast(anch.data()), na, lo, hi);
+  DeviceScratch<Morton<DIM>, DevVec> anch(n), bnd(2);
+  DeviceScratch<Long, DevVec> pos_d(2);
+  thrust::transform(pol, It(const_cast<Morton<DIM>*>(S)), It(const_cast<Morton<DIM>*>(S)) + n, anch.begin(), FirstChild<DIM>{});
+  const Morton<DIM> b[2] = {lo, hi};
+  detail::hostToDevice(b, 2, bnd.begin());
+  thrust::lower_bound(pol, anch.begin(), anch.begin() + n, bnd.begin(), bnd.end(), pos_d.begin());
+  Long pos[2];
+  detail::deviceToHost(pos_d.data(), 2, pos);
+  detail::treeFromAnchors<DIM>(tree, thrust::raw_pointer_cast(anch.data()) + pos[0], pos[1] - pos[0], lo, hi);
 }
 
 }  // namespace detail_balance21
