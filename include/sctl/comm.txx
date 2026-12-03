@@ -1474,8 +1474,7 @@ template <class SIter, class RIter> void Comm::Alltoallv_dense(SIter sbuf, Const
   for (Integer i = 0; i < np; i++) {
     s_cnt[i] = scounts[i] * (Long)sizeof(Type) + kHeaderBytes;
   }
-  sdisp[0] = 0;
-  omp_par::scan(s_cnt.begin(), sdisp.begin(), np);
+  omp_par::scan(s_cnt.begin(), sdisp.begin(), np, (Long)0);
   const Long total_bytes = sdisp[np - 1] + s_cnt[np - 1];
 
   Vector<char> sbuff(total_bytes);
@@ -1525,8 +1524,8 @@ template <class SIter, class RIter> void Comm::Alltoallv_dense(SIter sbuf, Const
 
     Vector<Long> rdisp(new_np);
     Vector<Long> rdisp_ext(new_np);
-    rdisp[0] = 0;     omp_par::scan(r_cnt.begin(),     rdisp.begin(),     new_np);
-    rdisp_ext[0] = 0; omp_par::scan(r_cnt_ext.begin(), rdisp_ext.begin(), new_np);
+    omp_par::scan(r_cnt.begin(), rdisp.begin(), new_np, (Long)0);
+    omp_par::scan(r_cnt_ext.begin(), rdisp_ext.begin(), new_np, (Long)0);
     const Long rbuff_size     = rdisp[new_np - 1]     + r_cnt[new_np - 1];
     const Long rbuff_size_ext = rdisp_ext[new_np - 1] + r_cnt_ext[new_np - 1];
     Vector<char> rbuff(rbuff_size);
@@ -1557,8 +1556,7 @@ template <class SIter, class RIter> void Comm::Alltoallv_dense(SIter sbuf, Const
       for (Integer i = 0; i < new_np; i++) {
         s_cnt_new[i] = s_cnt_old[i] + r_cnt[i] + r_cnt_ext[i];
       }
-      sdisp_new[0] = 0;
-      omp_par::scan(s_cnt_new.begin(), sdisp_new.begin(), new_np);
+      omp_par::scan(s_cnt_new.begin(), sdisp_new.begin(), new_np, (Long)0);
 
       const Long new_total = sdisp_new[new_np - 1] + s_cnt_new[new_np - 1];
       Vector<char> sbuff_new(new_total);
@@ -1738,10 +1736,7 @@ template <class Type> void Comm::PartitionW(Vector<Type>& nodeList, const Vector
   }
 
   ScratchBuf<Long> lscn(nlSize);
-  if (nlSize) {  // perform a local scan on the weights first ...
-    lscn[0] = off1;
-    omp_par::scan(wts.begin(), lscn.begin(), nlSize);
-  }
+  omp_par::scan(wts.begin(), lscn.begin(), nlSize, off1);  // perform a local scan on the weights first ...
 
   ScratchBuf<Long> sendSz(npes), recvSz(npes), sendOff(npes), recvOff(npes);
   memset(sendSz.begin(), 0, npes);
@@ -1775,10 +1770,8 @@ template <class Type> void Comm::PartitionW(Vector<Type>& nodeList, const Vector
   Alltoall(sendSz.begin(), 1, recvSz.begin(), 1);
 
   {  // Compute sendOff, recvOff
-    sendOff[0] = 0;
-    omp_par::scan(sendSz.begin(), sendOff.begin(), npes);
-    recvOff[0] = 0;
-    omp_par::scan(recvSz.begin(), recvOff.begin(), npes);
+    omp_par::scan(sendSz.begin(), sendOff.begin(), npes, (Long)0);
+    omp_par::scan(recvSz.begin(), recvOff.begin(), npes, (Long)0);
     assert(sendOff[npes - 1] + sendSz[npes - 1] == nlSize);
   }
 
@@ -1801,17 +1794,15 @@ template <class Type> void Comm::PartitionN(Vector<Type>& v, Long N) const {
   ScratchBuf<Long> v_cnt(np), v_dsp(np + 1);
   ScratchBuf<Long> N_cnt(np), N_dsp(np + 1);
   {  // Set v_cnt, v_dsp
-    v_dsp[0] = 0;
     Long cnt = v.Dim();
     Allgather(Ptr2ConstItr<Long>(&cnt, 1), 1, v_cnt.begin(), 1);
-    omp_par::scan(v_cnt.begin(), v_dsp.begin(), np);
+    omp_par::scan(v_cnt.begin(), v_dsp.begin(), np, (Long)0);
     v_dsp[np] = v_cnt[np - 1] + v_dsp[np - 1];
   }
   {  // Set N_cnt, N_dsp
-    N_dsp[0] = 0;
     Long cnt = N;
     Allgather(Ptr2ConstItr<Long>(&cnt, 1), 1, N_cnt.begin(), 1);
-    omp_par::scan(N_cnt.begin(), N_dsp.begin(), np);
+    omp_par::scan(N_cnt.begin(), N_dsp.begin(), np, (Long)0);
     N_dsp[np] = N_cnt[np - 1] + N_dsp[np - 1];
   }
   {  // Adjust for dof
@@ -1857,10 +1848,8 @@ template <class Type> void Comm::PartitionN(Vector<Type>& v, Long N) const {
         rcnt[i] = n1 - n0;
       }
     }
-    sdsp[0] = 0;
-    omp_par::scan(scnt.begin(), sdsp.begin(), np);
-    rdsp[0] = 0;
-    omp_par::scan(rcnt.begin(), rdsp.begin(), np);
+    omp_par::scan(scnt.begin(), sdsp.begin(), np, (Long)0);
+    omp_par::scan(rcnt.begin(), rdsp.begin(), np, (Long)0);
 
     auto mpi_request = Ialltoallv_sparse<true>(v.begin(), scnt.begin(), sdsp.begin(), v_.begin(), rcnt.begin(), rdsp.begin(), 0);
     Wait(std::move(mpi_request));
@@ -1894,9 +1883,8 @@ template <class Type, class Compare> void Comm::PartitionS(Vector<Type>& nodeLis
     if (send_to_other[1] == 0) return;
   }
   {  // Compute rcnt, rdsp
-    rdsp[0] = 0;
     Alltoall(scnt.begin(), 1, rcnt.begin(), 1);
-    omp_par::scan(rcnt.begin(), rdsp.begin(), npes);
+    omp_par::scan(rcnt.begin(), rdsp.begin(), npes, (Long)0);
   }
   {  // Redistribute nodeList
     Vector<Type> nodeList_(rdsp[npes - 1] + rcnt[npes - 1]);
@@ -1970,10 +1958,8 @@ template <class Type> void Comm::SortScatterIndex(const Vector<Type>& key, Vecto
 
     // compute offsets ...
     {  // Compute sendOff, recvOff
-      sendOff[0] = 0;
-      omp_par::scan(sendSz.begin(), sendOff.begin(), npes);
-      recvOff[0] = 0;
-      omp_par::scan(recvSz.begin(), recvOff.begin(), npes);
+      omp_par::scan(sendSz.begin(), sendOff.begin(), npes, (Long)0);
+      omp_par::scan(recvSz.begin(), recvOff.begin(), npes, (Long)0);
       assert(sendOff[npes - 1] + sendSz[npes - 1] == nlSize);
     }
 
@@ -2061,8 +2047,7 @@ template <class Type> void Comm::ScatterForward(Vector<Type>& data_, const Vecto
     }
 
     Alltoall(recvSz.begin(), 1, sendSz.begin(), 1);
-    sendOff[0] = 0;
-    omp_par::scan(sendSz.begin(), sendOff.begin(), npes);
+    omp_par::scan(sendSz.begin(), sendOff.begin(), npes, (Long)0);
     assert(sendOff[npes - 1] + sendSz[npes - 1] == send_size);
 
     Alltoallv(recv_indx.begin(), recvSz.begin(), recvOff.begin(), send_indx.begin(), sendSz.begin(), sendOff.begin());
@@ -2239,8 +2224,7 @@ template <class Type> void Comm::ScatterReverse(Vector<Type>& data_, const Vecto
     }
 
     Alltoall(sendSz.begin(), 1, recvSz.begin(), 1);
-    recvOff[0] = 0;
-    omp_par::scan(recvSz.begin(), recvOff.begin(), npes);
+    omp_par::scan(recvSz.begin(), recvOff.begin(), npes, (Long)0);
     assert(recvOff[npes - 1] + recvSz[npes - 1] == recv_size);
 
     Alltoallv(send_indx.begin(), sendSz.begin(), sendOff.begin(), recv_indx.begin(), recvSz.begin(), recvOff.begin());
@@ -2469,8 +2453,7 @@ template <class Type, class Compare> void Comm::HyperQuickSort(const Vector<Type
         ScratchBuf<Integer> glb_splt_cnts(npes), glb_splt_disp(npes);
         {  // Set glb_splt_cnts, glb_splt_disp
           MPI_Allgather(&splt_count, 1, CommDatatype<Integer>::value(), &glb_splt_cnts[0], 1, CommDatatype<Integer>::value(), comm);
-          glb_splt_disp[0] = 0;
-          omp_par::scan(glb_splt_cnts.begin(), glb_splt_disp.begin(), npes);
+          omp_par::scan(glb_splt_cnts.begin(), glb_splt_disp.begin(), npes, (Integer)0);
           SCTL_ASSERT(glb_splt_count == glb_splt_cnts[npes - 1] + glb_splt_disp[npes - 1]);
         }
 
@@ -2872,10 +2855,9 @@ template <class Type, class Compare> void Comm::DistributeAndMerge(const Vector<
     omp_par::parallel_for(npes, [&](const Long d) { scnt[d] = sdsp[d + 1] - sdsp[d]; }, false, npes > 128);
   }
   { // Get rcnt, rdsp
-    rdsp[0] = 0;
     rcnt[npes] = 0;
     Alltoall(scnt.begin(), 1, rcnt.begin(), 1);
-    omp_par::scan(rcnt.begin(), rdsp.begin(), npes + 1);
+    omp_par::scan(rcnt.begin(), rdsp.begin(), npes + 1, (Long)0);
   }
 
   ScratchBuf<Type> recv(rdsp[npes]);

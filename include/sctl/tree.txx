@@ -67,8 +67,8 @@ namespace sctl {
       tree.GetData(value, cnt, "pt-value");
 
       // compute the dsp (the point offset) for each node
-      dsp.ReInit(cnt.Dim()); dsp = 0;
-      omp_par::scan(cnt.begin(), dsp.begin(), cnt.Dim());
+      dsp.ReInit(cnt.Dim());
+      omp_par::scan(cnt.begin(), dsp.begin(), cnt.Dim(), (Long)0);
 
       Long node_idx = 0;
       for (Long i = 0; i < cnt.Dim(); i++) { // find the tree node with maximum points
@@ -1199,14 +1199,12 @@ namespace sctl {
       Vector<Morton<DIM>> ghost_mid;
       { // SendRecv user_mid
         ScratchBuf<Long> send_dsp(np), recv_cnt(np), recv_dsp(np);
-        send_dsp[0] = 0;
-        recv_dsp[0] = 0;
 
         const Vector<Long>& send_cnt = user_cnt;
-        omp_par::scan(send_cnt.begin(), send_dsp.begin(), np);
+        omp_par::scan(send_cnt.begin(), send_dsp.begin(), np, (Long)0);
 
         comm.Alltoall(send_cnt.begin(), 1, recv_cnt.begin(), 1);
-        omp_par::scan(recv_cnt.begin(), recv_dsp.begin(), np);
+        omp_par::scan(recv_cnt.begin(), recv_dsp.begin(), np, (Long)0);
 
         const Vector<Morton<DIM>>& send_mid = user_mid;
         Long Nsend = send_dsp[np-1] + send_cnt[np-1];
