@@ -430,11 +430,12 @@ Long scanCounts(const Policy& pol, const DeviceScratch<Long, DevVec>& counts, De
     thrust::copy(offsets.begin() + (n - 1), offsets.begin() + n, &tail[0]);
     thrust::copy(counts.begin() + (n - 1), counts.begin() + n, &tail[1]);
     return tail[0] + tail[1];
-  } else {  // thrust's OMP scan splits the work over the threads it asks for; a smaller team leaves the rest unscanned
+  } else {
+    // thrust's OMP scan splits the work over the threads it asks for; a smaller team leaves the rest
+    // unscanned (CCCL 3.2 to 3.6, fixed in NVIDIA/cccl#11847)
     const Long* const cnt = thrust::raw_pointer_cast(counts.data());
     Long* const off = thrust::raw_pointer_cast(offsets.data());
-    off[0] = 0;  // omp_par::scan is exclusive and takes off[0] as the (unwritten) seed
-    sctl::omp_par::scan(cnt, off, n);
+    sctl::omp_par::scan(cnt, off, n, Long(0));
     return off[n - 1] + cnt[n - 1];
   }
 }
